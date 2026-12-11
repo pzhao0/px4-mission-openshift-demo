@@ -1,0 +1,57 @@
+{{- $mission := trimSuffix "-model" .Release.Name }}
+{{- with .Values.survey.externalModel }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "survey.stagingJob" $ }}
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 300
+  template:
+    spec:
+      restartPolicy: Never
+      serviceAccountName: {{ $mission }}-runtime
+      automountServiceAccountToken: false
+      securityContext:
+        seccompProfile: {type: RuntimeDefault}
+      # A ReadWriteOnce claim can be shared by pods on the same worker.
+      affinity:
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/instance: {{ $mission }}
+                  app.kubernetes.io/component: mission
+      containers:
+        - name: stage-model
+          image: {{ .image | quote }}
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              umask 022
+              tmp=$(mktemp /survey-models/.stage-XXXXXX)
+              trap 'rm -f "$tmp"' EXIT
+              cat /models/model.onnx > "$tmp"
+              printf '%s  %s\n' "$MODEL_SHA256" "$tmp" | sha256sum -c -
+              chmod 0444 "$tmp"
+              mv "$tmp" "/survey-models/$STAGING_JOB.onnx"
+          env:
+            - name: STAGING_JOB
+              value: {{ include "survey.stagingJob" $ | quote }}
+            - name: MODEL_SHA256
+              value: {{ .sha256 | quote }}
+          resources:
+            requests: {cpu: 25m, memory: 16Mi}
+            limits: {cpu: 250m, memory: 64Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities: {drop: ["ALL"]}
+          volumeMounts:
+            - {name: models, mountPath: /survey-models}
+      volumes:
+        - name: models
+          persistentVolumeClaim: {claimName: "{{ $mission }}-survey-models"}
+{{- end }}

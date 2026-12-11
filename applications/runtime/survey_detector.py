@@ -1,7 +1,8 @@
 """Score the newest distinct camera frame on the mission CPU."""
 from concurrent.futures import ThreadPoolExecutor
-import hashlib
+import json
 import os
+import time
 from pathlib import Path
 
 import cv2
@@ -11,17 +12,22 @@ import rclpy
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import CameraInfo, CompressedImage, Image
+from std_msgs.msg import String
 
+from model_release import ModelRelease
 from stop_sign import StopSignDetector, inspection_point
 from mission_demo.msg import SurveyObservation
 
 
 class SurveyDetector(Node):
-    def __init__(self, model, worker):
+    def __init__(self, worker):
         super().__init__("survey_detector")
-        self.detector = StopSignDetector(model)
+        self.models = ModelRelease(Path("/survey-models"), Path(os.environ["SURVEY_MODEL_SELECTION"]),
+                                   StopSignDetector, worker)
+        self.last_frame = None
+        self.next_refresh = 0
         self.intrinsics = None
-        self.get_logger().info(f"Loaded survey ONNX model {model} sha256={hashlib.sha256(model.read_bytes()).hexdigest()}")
+        self.model_status = self.create_publisher(String, "/mission/survey_model", 1)
         self.bridge = CvBridge()
         self.worker = worker
         self.job = None
@@ -47,9 +53,9 @@ class SurveyDetector(Node):
 
     def score(self, image):
         frame = self.bridge.imgmsg_to_cv2(image, "bgr8")
-        score, box = self.detector.detect(frame)
+        score, box = self.models.detector.detect(frame)
         pose = inspection_point(frame, box, self.intrinsics)
-        decision = SurveyObservation(stamp=image.header.stamp, confidence=score,
+        decision = SurveyObservation(stamp=image.header.stamp, model_sha256=self.models.digest, confidence=score,
                                      sign_detected=box is not None, face_valid=pose is not None)
         if pose is not None:
             decision.box_midpoint_on_sign_m = pose
@@ -85,12 +91,23 @@ class SurveyDetector(Node):
             try:
                 decision, frame, box, score, header = self.job.result()
                 self.publisher.publish(decision)
+                self.models.frame_scored(decision.model_sha256)
+                self.last_frame = frame
                 if self.preview.get_subscription_count():
                     self.publish_preview(frame, box, score, header)
             except Exception as exc:
                 self.get_logger().error(f"Survey inference failed: {exc}", throttle_duration_sec=5)
             self.job = None
-        if self.latest is not None:
+        now = time.monotonic()
+        if now >= self.next_refresh:
+            if self.models.detector is None and self.latest is not None:
+                # Before the first activation there are no scored frames to use for validation.
+                self.last_frame = self.bridge.imgmsg_to_cv2(self.latest, "bgr8")
+                self.latest = None
+            self.models.refresh(self.last_frame)
+            self.model_status.publish(String(data=json.dumps(self.models.status())))
+            self.next_refresh = now + 0.5
+        if self.models.detector is not None and self.latest is not None:
             self.job = self.worker.submit(self.score, self.latest)
             self.latest = None
 
@@ -98,8 +115,8 @@ class SurveyDetector(Node):
 def main():
     rclpy.init()
     try:
-        with ThreadPoolExecutor(max_workers=1) as worker:
-            node = SurveyDetector(Path(os.environ["SURVEY_ONNX_PATH"]), worker)
+        with ThreadPoolExecutor(max_workers=2) as worker:
+            node = SurveyDetector(worker)
             try:
                 rclpy.spin(node)
             except KeyboardInterrupt:

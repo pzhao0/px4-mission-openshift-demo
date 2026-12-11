@@ -51,7 +51,7 @@ def recorder(command, stop):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("scene", choices=("early", "late", "empty"))
+    parser.add_argument("scene", choices=("early", "middle", "late", "empty"))
     parser.add_argument("--namespace", required=True)
     parser.add_argument("--release", required=True)
     parser.add_argument("--ground", choices=("grass-gravel", "plain"), default="grass-gravel",

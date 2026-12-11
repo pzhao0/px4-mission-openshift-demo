@@ -53,7 +53,13 @@ spec:
           securityContext: {{- include "px4.security" . | nindent 12 }}
           volumeMounts:
             - {name: desktop-tmp, mountPath: /tmp}
-            - {name: simulation, mountPath: /etc/mission-sim, readOnly: true}
+            # Mount scene files individually to preserve the image's desktop launch scripts.
+            {{- range $file := list "mission_landing.sdf" "survey-ground.sdf" "survey-ground.obj" "grass-gravel.jpg" "stop-sign.obj" "stop-sign.png" }}
+            - name: simulation
+              mountPath: /etc/mission-sim/{{ $file }}
+              subPath: {{ $file }}
+              readOnly: true
+            {{- end }}
           ports: [{name: desktop, containerPort: 6080}]
           readinessProbe:
             httpGet: {path: /vnc_lite.html, port: desktop}

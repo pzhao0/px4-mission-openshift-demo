@@ -7,11 +7,11 @@ Run these commands from the repository root. Build and deploy use the same OpenS
 ./demo deploy --namespace my-mission
 ```
 
-The three binary builds run concurrently. Each requests 500m CPU and 3 GiB memory and has a two-hour deadline. Progress includes an `oc logs` command for each build. Each invocation creates uniquely named BuildConfigs and ImageStreams and writes `images.lock.json` only after all three builds succeed. Retain the ImageStreams while a deployment references their images. To keep separate locks for multiple projects, set `--output` at build time and pass the same path with `--images` at deploy time.
+The four binary builds run concurrently. Each requests 500m CPU and 3 GiB memory and has a two-hour deadline. Progress includes an `oc logs` command for each build. Each invocation creates uniquely named BuildConfigs and ImageStreams and writes `images.lock.json` only after all four builds succeed. Retain the ImageStreams while a deployment references their images. To keep separate locks for multiple projects, set `--output` at build time and pass the same path with `--images` at deploy time.
 
 The builder fetches message and service definitions from the PX4 source revision that produced the simulator image. The mission build uses those definitions, compiles both ROS packages and runs the executor regression. Source revisions and base images are pinned in [dependencies.lock.json](../dependencies.lock.json). Update the PX4 image digest and source revision together.
 
-The standard build packages the YOLO model and runtime for `SignSurvey` alongside `DemoWaypoints`.
+The standard build publishes the stock ONNX file in its own OCI image. The generated lock contains its digest and file checksum under `survey.externalModel`. The mission build context contains the detector code and ONNX Runtime installer.
 
 ## Runtime images
 
@@ -21,6 +21,7 @@ The standard build packages the YOLO model and runtime for `SignSurvey` alongsid
 | Mission, camera bridge, dashboard, and Micro XRCE-DDS Agent | Builds on `docker.io/px4io/px4-dev-ros2-gazebo` for ROS 2 Jazzy and the Agent. The build adds the mission executor, detector, PX4 messages, camera bridge configuration, and dashboard. [Mission image recipe](../containers/mission/Dockerfile) |
 | Gazebo desktop | Builds on the same prebuilt PX4/Gazebo image and adds Xvfb, noVNC, and the Gazebo GUI configuration. [Desktop image recipe](../containers/desktop/Dockerfile) |
 | MAVLink router | Builds the router from a pinned source revision using Alpine. [Router image recipe](../containers/mavlink-router/Dockerfile) |
+| Stock survey model | The [model image](../containers/survey-model/Dockerfile) contains the ONNX file at `/models/model.onnx` and its notices. |
 | Zenoh camera transport | Both pods pull `docker.io/eclipse/zenoh-bridge-ros2dds` by digest. [Zenoh ROS 2 DDS bridge](https://github.com/eclipse-zenoh/zenoh-plugin-ros2dds#docker-image) |
 
 ## DDS domain configuration
@@ -56,6 +57,7 @@ For a build with an image lock, render and validate the chart before installing.
 
 ```sh
 helm lint deploy/chart -f images.lock.json
+helm lint deploy/model -f images.lock.json
 helm template px4-mission deploy/chart -n my-mission -f images.lock.json |
   oc -n my-mission apply --dry-run=server -f -
 ```

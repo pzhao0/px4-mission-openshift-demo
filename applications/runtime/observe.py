@@ -34,6 +34,12 @@ class Observer(Node):
         ]:
             self.subscriptions_.append(self.create_subscription(
                 cls, topic, lambda msg, key=name: self.receive(key, msg), qos_profile_sensor_data))
+        self.survey_enabled = os.environ.get("SURVEY_ENABLED") == "true"
+        if self.survey_enabled:
+            from mission_demo.msg import SurveyObservation
+            self.subscriptions_.append(self.create_subscription(
+                SurveyObservation, "/mission/survey_observation",
+                lambda msg: self.receive("survey_observation", msg), qos_profile_sensor_data))
         self.create_timer(1.0, self.report)
 
     def receive(self, key, msg):
@@ -63,6 +69,8 @@ class Observer(Node):
         now = time.monotonic()
         ages = {key: round(now - stamp, 3) for key, stamp in self.received.items()}
         required = ("clock", "camera", "camera_info", "vehicle_status", "local_position")
+        if self.survey_enabled:
+            required += ("survey_observation",)
         ready = all(ages.get(key, 999) < 5 for key in required)
         ready = ready and self.values.get("camera_info", {}).get("fx", 0) > 0
         result = {"observed_wall_time": time.time(), "ready": ready,

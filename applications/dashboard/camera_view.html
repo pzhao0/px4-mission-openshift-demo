@@ -92,7 +92,9 @@ function renderSurvey(mission) {
   }
   $('processed').alt = yolo ? 'Scored YOLO frame with camera crosshair and sign box on detection' : 'Annotated ArUco landing-marker frame';
   $('feed-label').textContent = yolo ? 'YOLO / STOP SIGN' : 'ARUCO';
-  $('feed-description').textContent = yolo ? 'YOLO26n · stop sign' : 'ArUco landing marker · ID 0';
+  const hash = lastStatus?.model?.active_sha256;
+  const modelLabel = hash ? 'Stop sign · model ' + hash.slice(0, 12) : 'Stop sign';
+  $('feed-description').textContent = yolo ? modelLabel : 'ArUco landing marker · ID 0';
   $('detector-caption').textContent = yolo ? 'Each box shows the stop-sign confidence on the scored frame.' : 'Marker outlines and axes show the landing target’s orientation.';
   const photoStamp = survey?.hold_photo_ns || 0;
   $('sighting').hidden = !photoStamp;

@@ -1,5 +1,7 @@
 # Capture time on the Gazebo clock.
 builtin_interfaces/Time stamp
+# SHA-256 of the ONNX file that scored this camera frame.
+string model_sha256
 bool sign_detected
 float32 confidence
 bool face_valid

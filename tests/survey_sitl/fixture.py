@@ -22,7 +22,7 @@ GROUND = "survey_ground_surface"
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("scene", choices=("early", "late", "empty"))
+    parser.add_argument("scene", choices=("early", "middle", "late", "empty"))
     parser.add_argument("--ground", choices=("plain", "grass-gravel"), required=True)
     args = parser.parse_args()
     world = ET.parse(WORLD_FILES / "mission_landing.sdf")
@@ -31,7 +31,12 @@ def main():
         raise ValueError(f"The default Gazebo world is missing {NAME}")
     sign_pose = sign_model.find("pose")
     east, north, height, _, _, yaw = map(float, sign_pose.text.split())
-    target = {"early": (east, north, yaw), "late": (20., 42.6, -63), "empty": None}[args.scene]
+    target = {
+        "early": (east, north, yaw),
+        "middle": (22., 25.5, yaw),
+        "late": (20., 42.6, -63),
+        "empty": None,
+    }[args.scene]
     sign_model.remove(sign_pose)  # Gazebo receives the selected pose in EntityFactory.
     terrain_sdf = None
     texture_digest = None

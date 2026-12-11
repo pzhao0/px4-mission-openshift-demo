@@ -11,6 +11,8 @@ import time
 ROOT = Path(__file__).resolve().parent
 CHART = ROOT / "deploy/chart"
 RELEASE = "px4-mission"
+MODEL_RELEASE = RELEASE + "-model"
+MODEL_CHART = ROOT / "deploy/model"
 DEFAULT_IMAGES = Path("images.lock.json")
 ROLES = {"simulator", "mission", "desktop", "mavlink-router", "zenoh"}
 
@@ -23,13 +25,13 @@ def read(*args, timeout=60):
     return command(*args, stdout=subprocess.PIPE, timeout=timeout).stdout.strip()
 
 
-def release_info(namespace):
+def release_info(namespace, release):
     rows = json.loads(read("helm", "list", "-n", namespace, "--deployed", "--failed", "--pending",
-                           "--uninstalling", "--filter", "^px4-mission$", "-o", "json"))
+                           "--uninstalling", "--filter", f"^{release}$", "-o", "json"))
     if not rows:
         return None
-    if not re.fullmatch(r"px4-mission-[0-9].*", rows[0]["chart"]):
-        raise ValueError(f"Release {RELEASE} belongs to a different chart in {namespace}")
+    if not re.fullmatch(rf"{release}-[0-9].*", rows[0]["chart"]):
+        raise ValueError(f"Release {release} belongs to a different chart in {namespace}")
     return rows[0]
 
 
@@ -38,9 +40,16 @@ def check_lock(path):
     if not isinstance(lock, dict):
         raise ValueError(f"{path} must be a JSON object containing the runtime images")
     images = lock.get("images", {})
-    if set(lock) != {"images"} or not isinstance(images, dict) or set(images) != ROLES:
+    if lock.keys() - {"images", "survey"}:
+        raise ValueError(f"{path} accepts only workload images and the survey model selection")
+    if not isinstance(images, dict) or set(images) != ROLES:
         raise ValueError(f"{path} must contain the five runtime images under 'images'")
-    for role, image in images.items():
+    survey = lock.get("survey")
+    model = survey.get("externalModel") if isinstance(survey, dict) and set(survey) == {"externalModel"} else None
+    if (not isinstance(model, dict) or not isinstance(model.get("sha256"), str)
+            or not re.fullmatch(r"[0-9a-f]{64}", model["sha256"])):
+        raise ValueError(f"{path} requires the model image and ONNX checksum. Run ./demo build to generate it.")
+    for role, image in {**images, "survey model": model.get("image")}.items():
         if not isinstance(image, str) or not re.fullmatch(r"[^ @\s]+@sha256:[0-9a-f]{64}", image):
             raise ValueError(f"{role} requires an image pinned by SHA-256 digest")
 
@@ -50,7 +59,7 @@ def dashboard(namespace):
     program = """import json, urllib.request
 with urllib.request.urlopen('http://127.0.0.1:8080/status', timeout=4) as response:
     status = json.load(response)
-print(json.dumps([status['age_seconds'], status['mission']]))"""
+print(json.dumps([status['age_seconds'], status['mission'], status.get('model')]))"""
     return json.loads(read("oc", "-n", namespace, "exec", "deploy/" + RELEASE + "-mission",
                            "-c", "camera-viewer", "--", "python3", "-c", program, timeout=15))
 
@@ -65,7 +74,7 @@ def data_ready(ages, state, *, check_yolo=True):
 
 
 def guard_replacement(namespace):
-    ages, state = dashboard(namespace)
+    ages, state, _ = dashboard(namespace)
     if not data_ready(ages, state, check_yolo=False) or state.get("armed") is not False:
         raise ValueError("Update requires fresh telemetry from a disarmed simulation")
     topic = read("oc", "-n", namespace, "exec", "deploy/" + RELEASE + "-simulator", "-c", "px4-gazebo",
@@ -75,34 +84,101 @@ def guard_replacement(namespace):
         raise ValueError("Update requires a fresh landed indication from the simulator")
 
 
+def reconcile_release(namespace, release, chart, values):
+    current = release_info(namespace, release)
+    revision = int(current["revision"]) if current else 0
+    def revision_values(number):
+        # A new staging Job must verify each push, including rollback to a previous model.
+        return [*values, "--set-string", f"stageRevision={number}"] if release == MODEL_RELEASE else values
+    if current:
+        applied = read("helm", "get", "manifest", release, "-n", namespace)
+        desired = read("helm", "template", release, chart, "-n", namespace, *revision_values(revision))
+        if current["status"] == "deployed" and applied == desired:
+            return revision_values(revision), False
+        if release == RELEASE:
+            guard_replacement(namespace)
+    values = revision_values(revision + 1)
+    command("helm", "upgrade", "--install", release, chart, "-n", namespace,
+            "--reset-values", *values, "--timeout", "10m", timeout=630)
+    return values, True
+
+
+def requested_model(namespace, values):
+    # Decode our locally rendered ConfigMap, before another operator can change
+    # the cluster selection. Use the existing OpenShift client as the YAML reader.
+    manifest = read("helm", "template", MODEL_RELEASE, MODEL_CHART, "-n", namespace, *values,
+                    "--show-only", "templates/selection.yaml")
+    result = command("oc", "-n", namespace, "create", "--dry-run=client", "--validate=false",
+                     "-f", "-", "-o", "json", input=manifest, capture_output=True)
+    return json.loads(json.loads(result.stdout)["data"]["release.json"])
+
+
+def check_selection(namespace, expected):
+    cm = read("oc", "-n", namespace, "get", "configmap", MODEL_RELEASE + "-selection", "-o", "json")
+    if json.loads(json.loads(cm)["data"]["release.json"]) != expected:
+        raise RuntimeError("Model selection changed during this deployment. Check the newer release.")
+
+
+def wait_for_model_stage(namespace, expected):
+    job = expected["stagingJob"]
+    deadline = time.monotonic() + 330
+    while time.monotonic() < deadline:
+        check_selection(namespace, expected)
+        obj = json.loads(read("oc", "-n", namespace, "get", "job", job, "-o", "json"))
+        status = obj.get("status", {})
+        if status.get("succeeded"):
+            return
+        if any(c["type"] == "Failed" and c["status"] == "True" for c in status.get("conditions", [])):
+            raise RuntimeError(f"Model staging failed. Inspect oc -n {namespace} logs job/{job}")
+        pods = json.loads(read("oc", "-n", namespace, "get", "pods", "-l", f"job-name={job}", "-o", "json"))
+        for pod in pods["items"]:
+            for container in pod.get("status", {}).get("containerStatuses", []):
+                waiting = container.get("state", {}).get("waiting", {})
+                if waiting.get("reason") in ("ErrImagePull", "ImagePullBackOff", "InvalidImageName"):
+                    raise RuntimeError(f"Cannot pull model for job/{job}: {waiting.get('message', waiting['reason'])}")
+        time.sleep(3)
+    raise TimeoutError(f"Timed out staging the model in job/{job}")
+
+
 def deploy(args):
     namespace = args.namespace
     if args.images == DEFAULT_IMAGES and not DEFAULT_IMAGES.is_file():
         raise ValueError(f"Missing {DEFAULT_IMAGES}. Run ./demo build --namespace {namespace} first")
     check_lock(args.images)
     values = ["-f", str(args.values)] if args.values else []
-    values += ["-f", str(args.images)]
-    desired = read("helm", "template", RELEASE, CHART, "-n", namespace, *values)
-    current = release_info(namespace)
-    applied = current and read("helm", "get", "manifest", RELEASE, "-n", namespace)
-    if current and current["status"] == "deployed" and applied == desired:
-        print("Release already matches. Checking readiness.", flush=True)
+    model_values = ["-f", str(args.images), *values]
+    _, workload_changed = reconcile_release(namespace, RELEASE, CHART, [*values, "-f", str(args.images)])
+    applied_values, _ = reconcile_release(namespace, MODEL_RELEASE, MODEL_CHART, model_values)
+    selection = requested_model(namespace, applied_values)
+    wait_for_model_stage(namespace, selection)
+    expected = selection["desired"]
+    deadline = time.monotonic() + 600
+    while time.monotonic() < deadline:
+        check_selection(namespace, selection)
+        try:
+            ages, state, model = dashboard(namespace)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            # During first install the pod and its local dashboard can still be starting.
+            time.sleep(3)
+            continue
+        if (model and ages.get("model", 999) < 5 and model["requested"] == expected
+                and model.get("staging_job") == selection["stagingJob"]):
+            if model["state"] == "rejected":
+                raise RuntimeError(f"Survey detector rejected {expected}: {model['error']}")
+            digest = model["active_sha256"]
+            if model["state"] == "active" and digest == expected:
+                if not workload_changed or data_ready(ages, state):
+                    print(f"Survey detector scored a frame with sha256={digest}", flush=True)
+                    break
+        time.sleep(3)
     else:
-        if current:
-            guard_replacement(namespace)
-        command("helm", "upgrade", "--install", RELEASE, CHART, "-n", namespace, "--reset-values",
-                *values, "--timeout", "10m", timeout=630)
+        raise TimeoutError(f"Timed out waiting for mission readiness with model {expected}" if workload_changed
+                           else f"Timed out waiting for model {expected} to score a frame")
+    if not workload_changed:
+        return
     for role in ("simulator", "mission"):
         command("oc", "-n", namespace, "rollout", "status", f"deployment/{RELEASE}-{role}",
                 "--timeout=10m", timeout=615)
-    deadline = time.monotonic() + 120
-    while time.monotonic() < deadline:
-        ages, state = dashboard(namespace)
-        if data_ready(ages, state):
-            break
-        time.sleep(3)
-    else:
-        raise TimeoutError("Timed out waiting for live camera feeds, telemetry and all three operator modes")
     for role in ("dashboard", "desktop"):
         host = read("oc", "-n", namespace, "get", "route", RELEASE + "-" + role, "-o", "jsonpath={.spec.host}")
         print(f"{role.capitalize()}: https://{host}/")
@@ -121,7 +197,7 @@ def main():
         if action == "deploy":
             sub.add_argument("--images", type=Path, default=DEFAULT_IMAGES,
                              help="Digest-pinned image lock (default: ./images.lock.json from build)")
-            sub.add_argument("--values", type=Path, help="Optional Helm values, e.g. a distinct DDS domain pair")
+            sub.add_argument("--values", type=Path, help="Optional Helm values for model selection or DDS domains")
     args = parser.parse_args()
     if not re.fullmatch(r"[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?", args.namespace):
         parser.error("invalid namespace name")
@@ -131,10 +207,12 @@ def main():
             build(args.namespace, args.output)
         elif args.action == "deploy":
             deploy(args)
-        elif release_info(args.namespace):
-            command("helm", "uninstall", RELEASE, "-n", args.namespace, "--wait", "--timeout", "3m", timeout=190)
         else:
-            print(f"No {RELEASE} release in {args.namespace}")
+            installed = [release for release in (MODEL_RELEASE, RELEASE) if release_info(args.namespace, release)]
+            if not installed:
+                print(f"No {RELEASE} release in {args.namespace}")
+            for release in installed:
+                command("helm", "uninstall", release, "-n", args.namespace, "--wait", "--timeout", "3m", timeout=190)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         print(f"{args.action} failed: {error}", file=sys.stderr)
         if args.action == "deploy":

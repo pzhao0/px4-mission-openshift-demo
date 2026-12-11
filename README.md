@@ -55,7 +55,8 @@ flowchart LR
 ## Prerequisites
 
 - An existing OpenShift project on a cluster with AMD64 workers and an OpenShift router. The simulator pod requests 1.1 CPU and 5568 MiB of memory. The mission pod requests 0.7 CPU and 768 MiB.
-- Python 3.9+, Git, Helm, and an authenticated `oc` client with permission to manage workloads, Routes, and Helm release Secrets in the project.
+- A default storage class that can provision a 1 GiB ReadWriteOnce volume for survey models.
+- Python 3.9+, Git, Helm, and an authenticated `oc` client with permission to manage workloads, persistent volume claims, Routes, and Helm release Secrets in the project.
 - A browser for the dashboard and Gazebo desktop, and QGroundControl on the machine running the port forward.
 - For cluster builds, an integrated image registry and permission to create builds and ImageStreams in the project. For builds elsewhere, a Docker builder and a registry where you can push images that the cluster can pull.
 
@@ -63,7 +64,7 @@ Run the commands from the repository root and replace `my-mission` with your Ope
 
 ## Build the images
 
-Build the mission, Gazebo desktop, and MAVLink router images. Both build paths use the same Dockerfiles and [pinned inputs](dependencies.lock.json). The cluster pulls the published PX4/Gazebo and Zenoh images by digest.
+Build the mission, Gazebo desktop, MAVLink router, and stock survey model images. Both build paths use the same Dockerfiles and [pinned inputs](dependencies.lock.json). The cluster pulls the published PX4/Gazebo and Zenoh images by digest.
 
 The builder needs access to GitHub, Docker Hub, and the package repositories configured in the base images.
 
@@ -73,11 +74,11 @@ The builder needs access to GitHub, Docker Hub, and the package repositories con
 ./demo build --namespace my-mission
 ```
 
-The launcher builds the three images in your project, pushes them to the integrated registry, and writes `images.lock.json` with the resulting digests. The mission image includes both flight modes and the YOLO stop-sign detector.
+The launcher builds the four images in your project, pushes them to the integrated registry, and writes `images.lock.json` with the image digests and the SHA-256 of the ONNX file. The mission image contains the flight modes, detector code, and ONNX Runtime. The model image supplies the weights on first install and on later updates.
 
 ### Build with Docker elsewhere
 
-Build the three project images for `linux/amd64` using the [Dockerfiles](containers). Use the [build context staging helper](build/build.py) to include the PX4 messages that match the simulator. Push the images to a registry OpenShift can pull from, then record their digests in `images.lock.json` alongside the pinned PX4/Gazebo and Zenoh references.
+Build the four project images for `linux/amd64` using the [Dockerfiles](containers). Use the [build context staging helper](build/build.py) to include the PX4 messages that match the simulator. Push the images to a registry OpenShift can pull from, then record their digests in `images.lock.json` alongside the pinned PX4/Gazebo and Zenoh references. Put the model image digest and file checksum under `survey.externalModel` as shown in the [survey guide](docs/stop-sign-survey.md#deploy-a-separate-model).
 
 ## Deploy on OpenShift
 
@@ -88,6 +89,8 @@ Pass the image lock from either build path to the launcher.
 ```
 
 The launcher installs the Helm chart and waits for live camera data, vehicle telemetry, and registration of the available operator flight modes. It then prints the camera dashboard and Gazebo desktop HTTPS URLs. Anyone who can reach either Route can access its interface.
+
+To update the survey model separately, deploy the same image lock with an [external model release](docs/stop-sign-survey.md#deploy-a-separate-model). The detector switches models between camera frames, including during flight. The mission keeps its saved start and flight counters.
 
 In a separate terminal, forward the MAVLink TCP port and leave the command running while QGroundControl is connected.
 
@@ -135,13 +138,13 @@ Click **Return to start** on the dashboard after the vehicle has landed and disa
 ./demo remove --namespace my-mission
 ```
 
-The command uninstalls the Helm release and retains the OpenShift project and build artifacts.
+The command uninstalls the mission and model Helm releases and retains the OpenShift project and build artifacts.
 
 ## Development
 
 Edit the ROS packages under [applications](applications) or the deployment and scenario under [deploy/chart](deploy/chart). Rebuild after changing application code or container recipes. Deploy chart and scenario changes using the existing image lock. The [build guide](docs/build.md) describes the image inputs and validation commands.
 
-Local research, model-training runs, and recorded flights can be kept in the Git-ignored `experiments/` directory. The build packages the detector from `models/`. The replay uses the same world, meshes, and textures that Helm deploys from `deploy/chart/files/`.
+Local research, model-training runs, and recorded flights can be kept in the Git-ignored `experiments/` directory. The model image packages the stock ONNX file from `models/`. The replay uses the same world, meshes, and textures that Helm deploys from `deploy/chart/files/`.
 
 ## References
 

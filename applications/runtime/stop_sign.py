@@ -18,7 +18,7 @@ class StopSignDetector:
     def __init__(self, model):
         options = ort.SessionOptions()
         options.intra_op_num_threads = 2
-        self.session = ort.InferenceSession(str(model), options, providers=['CPUExecutionProvider'])
+        self.session = ort.InferenceSession(model, options, providers=['CPUExecutionProvider'])
         classes = ast.literal_eval(self.session.get_modelmeta().custom_metadata_map['names'])
         self.sign_class = next(key for key, name in classes.items() if name == 'stop sign')
         self.input = self.session.get_inputs()[0].name
@@ -31,11 +31,18 @@ class StopSignDetector:
         canvas = np.full((640, 640, 3), 114, dtype=np.uint8)
         canvas[dy:dy+image.shape[0], dx:dx+image.shape[1]] = image
         blob = cv2.dnn.blobFromImage(canvas, 1/255., swapRB=True)
-        predictions = self.session.run(None, {self.input: blob})[0][0]
+        output = self.session.run(None, {self.input: blob})[0]
+        if output.ndim != 3 or output.shape[0] != 1 or output.shape[2] != 6:
+            raise ValueError(f"Expected end-to-end detections shaped [1,N,6], got {output.shape}")
+        predictions = output[0]
+        if not np.isfinite(predictions).all():
+            raise ValueError("Detection output contains non-finite values")
         signs = predictions[(predictions[:, 5] == self.sign_class) & (predictions[:, 4] >= .25)]
         if not len(signs):
             return 0., None
         best = signs[signs[:, 4].argmax()]
+        if best[2] <= best[0] or best[3] <= best[1]:
+            raise ValueError("Stop-sign box has invalid corner coordinates")
         box = np.clip((best[:4] - [dx,dy,dx,dy])/scale, 0, [w-1,h-1,w-1,h-1])
         return float(best[4]), box.round().astype(int).tolist()
 

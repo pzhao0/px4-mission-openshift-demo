@@ -34,6 +34,7 @@ class Recorder(Node):
             self.subscribe(cls, "/fmu/out/" + topic + version, kind, read)
         self.subscribe(SurveyObservation, "/mission/survey_observation", "decision",
                        lambda m: {"frame_ns": ns(m.stamp), "detected": m.sign_detected,
+                                  "model_sha256": getattr(m, "model_sha256", None),
                                   "confidence": m.confidence, "face_valid": m.face_valid,
                                   "box_offset": list(map(float, m.box_offset))})
         self.subscribe(String, "/mission/demo_status", "mission", lambda m: json.loads(m.data))

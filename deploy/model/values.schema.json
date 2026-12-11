@@ -1,0 +1,21 @@
+{
+  "type": "object",
+  "required": ["survey"],
+  "properties": {
+    "survey": {
+      "type": "object",
+      "required": ["externalModel"],
+      "properties": {
+        "externalModel": {
+          "type": "object",
+          "required": ["image", "sha256"],
+          "additionalProperties": false,
+          "properties": {
+            "image": {"type": "string", "pattern": "^[^@\\s]+@sha256:[a-f0-9]{64}$"},
+            "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"}
+          }
+        }
+      }
+    }
+  }
+}

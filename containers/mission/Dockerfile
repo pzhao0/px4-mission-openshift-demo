@@ -30,11 +30,12 @@ RUN source /opt/ros/jazzy/setup.bash \
     && ctest --test-dir /tmp/mission-demo-tests --output-on-failure
 COPY runtime/ /opt/mission/
 COPY install-survey.sh /tmp/install-survey.sh
-RUN test -s /opt/mission/models/coco-yolo26n.onnx && bash /tmp/install-survey.sh
+RUN bash /tmp/install-survey.sh
 COPY dashboard/ /opt/camera-view/
 COPY notices/ /usr/share/doc/px4-mission-demo/
 COPY build-info.json /opt/mission/build-info.json
-RUN chmod -R a+rX /opt/mission /opt/mission_ws \
+RUN test -z "$(find /opt/mission /opt/mission_ws -type f -iname '*.onnx' -print -quit)" \
+    && chmod -R a+rX /opt/mission /opt/mission_ws \
     && chmod +x /opt/mission/entrypoint.sh
 ENV HOME=/tmp/mission-home ROS_LOG_DIR=/tmp/ros-log
 WORKDIR /tmp

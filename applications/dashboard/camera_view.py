@@ -34,6 +34,7 @@ class Viewer(Node):
         self.received = {}
         self.target = None
         self.mission = None
+        self.model = None
         self.csrf_token = secrets.token_urlsafe(32)
         self.bridge = CvBridge()
         self.subs = [self.create_subscription(
@@ -51,6 +52,7 @@ class Viewer(Node):
             for cls, topic, callback, qos in [
                 (position, '/fmu/out/vehicle_local_position' + version, self.position, qos_profile_sensor_data),
                 (Clock, '/clock', self.clock, qos_profile_sensor_data),
+                (String, '/mission/survey_model', self.model_status, 1),
                 (CompressedImage, '/mission/survey_preview', self.preview, 10),
             ]:
                 self.subs.append(self.create_subscription(cls, topic, callback, qos))
@@ -83,6 +85,16 @@ class Viewer(Node):
                     self.survey.status(mission)
                 self.mission = mission
                 self.received['mission'] = time.monotonic()
+
+    def model_status(self, msg):
+        try:
+            model = json.loads(msg.data)
+        except (ValueError, TypeError):
+            return
+        if isinstance(model, dict):
+            with self.lock:
+                self.model = model
+                self.received['model'] = time.monotonic()
 
     def prepare_return(self):
         with self.lock:
@@ -133,7 +145,7 @@ def main():
                     data = {'age_seconds': {k: round(time.monotonic() - v, 2)
                                             for k, v in viewer.received.items()},
                             'last_target_metres': viewer.target,
-                            'mission': viewer.mission, 'csrf_token': viewer.csrf_token,
+                            'mission': viewer.mission, 'model': viewer.model, 'csrf_token': viewer.csrf_token,
                             'survey': viewer.survey.snapshot() if viewer.survey and viewer.mission and 'survey' in viewer.mission else None}
                 body, mime = json.dumps(data).encode(), 'application/json'
             elif path in ('/raw.jpg', '/processed.jpg', '/yolo.jpg', '/sighting.jpg', '/sign-found.jpg'):

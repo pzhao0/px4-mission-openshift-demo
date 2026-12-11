@@ -2,12 +2,30 @@
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import Mock
 
 import cv2
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "applications/runtime"))
-from stop_sign import OCTAGON, inspection_point
+from stop_sign import OCTAGON, StopSignDetector, inspection_point
+
+
+class ModelOutputTest(unittest.TestCase):
+    def test_raw_yolo_head_is_rejected_even_on_an_empty_frame(self):
+        detector = StopSignDetector.__new__(StopSignDetector)
+        detector.session = Mock()
+        detector.input = "images"
+        detector.sign_class = 11
+        frame = np.zeros((240, 320, 3), dtype=np.uint8)
+        detector.session.run.return_value = [np.zeros((1, 84, 8400), dtype=np.float32)]
+        with self.assertRaisesRegex(ValueError, "end-to-end detections"):
+            detector.detect(frame)
+        detector.session.run.return_value = [np.array([[[100, 100, 40, 40, .9, 11]]])]
+        with self.assertRaisesRegex(ValueError, "corner coordinates"):
+            detector.detect(frame)
+        detector.session.run.return_value = [np.zeros((1, 0, 6), dtype=np.float32)]
+        self.assertEqual(detector.detect(frame), (0., None))
 
 
 class InspectionPointTest(unittest.TestCase):

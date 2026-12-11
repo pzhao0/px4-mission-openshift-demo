@@ -1,0 +1,5 @@
+apiVersion: v2
+name: px4-mission-model
+description: Stage and select the ONNX file for a running mission
+type: application
+version: 0.1.0
