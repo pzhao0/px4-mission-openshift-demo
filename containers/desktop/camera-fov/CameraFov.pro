@@ -1,0 +1,9 @@
+TEMPLATE = lib
+TARGET = CameraFov
+CONFIG += plugin c++17 link_pkgconfig
+QT += quick
+PKGCONFIG += gz-sim8-gui gz-gui8 gz-plugin2-register gz-rendering8
+SOURCES += CameraFov.cc
+qml.prefix = /CameraFov
+qml.files = CameraFov.qml
+RESOURCES += qml
