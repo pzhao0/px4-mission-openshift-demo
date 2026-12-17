@@ -32,8 +32,8 @@ def main():
     sign_pose = sign_model.find("pose")
     east, north, height, _, _, yaw = map(float, sign_pose.text.split())
     target = {
-        "early": (east, north, yaw),
-        "middle": (22., 25.5, yaw),
+        "early": (12.5, 22.8, yaw),
+        "middle": (east, north, yaw),
         "late": (20., 42.6, -63),
         "empty": None,
     }[args.scene]
