@@ -18,5 +18,5 @@ int main()
   for (const auto &corner : *tilted)
     assert(std::abs(corner.Z()) < 1e-10);
   assert(!footprint(M_PI / 6));  // The upper corners see sky.
-  assert(footprint(M_PI_2));
+  assert(!groundFootprint({2, 3, 0, 0, M_PI_2, 0}, halfWidth, halfHeight));
 }

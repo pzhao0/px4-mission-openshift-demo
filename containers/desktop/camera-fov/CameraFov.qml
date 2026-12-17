@@ -4,5 +4,5 @@ import QtQuick.Controls 2.1
 CheckBox {
     text: "Camera FOV"
     checked: false
-    onToggled: CameraFov.setShown(checked)
+    onClicked: CameraFov.setShown(checked)
 }
